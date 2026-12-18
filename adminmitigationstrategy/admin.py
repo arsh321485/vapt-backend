@@ -244,31 +244,68 @@ def _card_fields_html(doc):
     return f'<div class="card-fields">{cells}</div>'
 
 
+def _command_text(commands):
+    """`commands` can be a plain string, or a list of strings (seen on
+    MitigationGenerationTool's own commands_for_action shape) — normalize
+    either to one displayable block."""
+    if isinstance(commands, list):
+        return "\n".join(str(c) for c in commands)
+    return str(commands or "")
+
+
 def _steps_html(mitigation_table):
     if not mitigation_table:
         return '<div class="empty-state">No step-by-step commands were returned for this vulnerability.</div>'
 
     out = ""
     for i, row in enumerate(mitigation_table, start=1):
-        step_label = escape(row.get("action") or row.get("task_name") or f"Step {i}")
+        # task_name is the short step title ("Remove TLS 1.0 Protocol");
+        # action is a LOCATE/REMOVE/REPLACE/WHERE breakdown paragraph, not
+        # a title — only fall back to it for the heading if no task_name.
+        step_label = escape(row.get("task_name") or row.get("action") or f"Step {i}")
         step_no = escape(row.get("step_no") or str(i))
         out += f'<div class="step"><div class="step-head">Step {step_no} — {step_label}</div><div class="step-body">'
 
+        action_text = row.get("action")
+        if action_text and row.get("task_name"):
+            out += f'<p>{escape(action_text).replace(chr(10), "<br>")}</p>'
+
         blocks = row.get("command_blocks") or []
+        cmds_for_action = row.get("commands_for_action")
+
         if blocks:
+            # Older shape (GenerateVulnerabilityCardView's parser): each
+            # block already carries its own where_to_run_label/verification_check.
             for b in blocks:
                 label = escape(b.get("label") or "Commands")
                 out += f'''
                     <div class="cmd-block">
                         <div class="cmd-label">{label} &middot; {escape(b.get("where_to_run_label", ""))}</div>
-                        <pre>{escape(b.get("commands", ""))}</pre>
+                        <pre>{escape(_command_text(b.get("commands", "")))}</pre>
                     </div>
                     <div class="cmd-meta">Verify: {escape(b.get("verification_check", ""))}</div>
                 '''
-        else:
-            commands = row.get("commands_for_action", "")
-            if commands:
-                out += f'<div class="cmd-block"><pre>{escape(commands)}</pre></div>'
+        elif isinstance(cmds_for_action, list):
+            # MitigationGenerationTool's own shape (what this ad-hoc
+            # lookup actually generates): commands_for_action is itself a
+            # list of {"label": ..., "commands": [...]} dicts, with
+            # where_to_run_label/verification_check living on the ROW
+            # instead of per-block.
+            for block in cmds_for_action:
+                if not isinstance(block, dict):
+                    out += f'<div class="cmd-block"><pre>{escape(str(block))}</pre></div>'
+                    continue
+                label = escape(block.get("label") or "Commands")
+                out += f'''
+                    <div class="cmd-block">
+                        <div class="cmd-label">{label} &middot; {escape(row.get("where_to_run_label", ""))}</div>
+                        <pre>{escape(_command_text(block.get("commands", "")))}</pre>
+                    </div>
+                '''
+            if row.get("verification_check"):
+                out += f'<div class="cmd-meta">Verify: {escape(row.get("verification_check"))}</div>'
+        elif cmds_for_action:
+            out += f'<div class="cmd-block"><pre>{escape(_command_text(cmds_for_action))}</pre></div>'
 
         out += '</div></div>'
     return out
