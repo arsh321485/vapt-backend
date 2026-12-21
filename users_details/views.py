@@ -925,9 +925,28 @@ class UserDetailCreateView(generics.CreateAPIView):
                 logger.warning("[Email] Could not resolve admin's ms_team_id for Teams deep link", exc_info=True)
 
         for role in roles_list:
-            team_info = TEAM_EMAIL_CONTENT.get(role)
-            if not team_info:
-                continue
+            # Real bug report: a role that isn't one of the 4 fixed team
+            # names (i.e. an admin's own CustomTeam — "Enterprise
+            # Architecture Team", "Help Desk Team", etc; see CustomTeam's
+            # own docstring — these are exactly what Teams/Slack admins
+            # create for themselves) had no entry in TEAM_EMAIL_CONTENT,
+            # so this loop silently `continue`d past it — no email, no
+            # log, no error. Every custom team member added from Teams
+            # went permanently un-welcomed. A generic subject/heading/
+            # body stands in whenever the role isn't one of the 4
+            # pre-written ones, instead of skipping it.
+            team_info = TEAM_EMAIL_CONTENT.get(role) or {
+                "subject": f"Welcome to the {role} Team",
+                "heading": f"Welcome to the {role} Team",
+                "body": (
+                    f"<p>Welcome to the {role} team under the Vulnerability Management Program. "
+                    "You've been added as a member of this team and now have access to its "
+                    "assets, vulnerabilities, and remediation workflow.</p>"
+                    "<p>Access to your team's dashboard, reports, and tools will be available "
+                    "shortly. Reach out to your team lead if you have any questions about "
+                    "current priorities.</p>"
+                ),
+            }
 
             # Fall back to the plain website sign-in link (still carrying
             # &team= for whenever the frontend-side highlight lands too)
@@ -941,11 +960,23 @@ class UserDetailCreateView(generics.CreateAPIView):
                     from teams_bot.conversation_store import get_sub_channel_id
                     from users.views import _build_teams_tab_urls, TEAMS_CHANNEL_DISPLAY_NAMES
                     sub_channel_id = get_sub_channel_id(admin_ms_team_id, role)
+                    channel_display_name = TEAMS_CHANNEL_DISPLAY_NAMES.get(role, role)
+                    if not sub_channel_id and role not in _FIXED_TEAM_NAMES:
+                        # Same gap as above, one level down: get_sub_channel_id
+                        # only ever knows the 4 fixed teams' channels
+                        # (teams_bot_sub_channels) — a CustomTeam's own
+                        # Teams channel lives on the CustomTeam row itself
+                        # (ms_teams_channel_id), so it needs its own lookup.
+                        custom_team = CustomTeam.objects.filter(
+                            admin=admin_user, name=role
+                        ).first()
+                        if custom_team and custom_team.ms_teams_channel_id:
+                            sub_channel_id = custom_team.ms_teams_channel_id
                     if sub_channel_id:
                         urls = _build_teams_tab_urls(
                             admin_ms_team_id, tenant_id=admin_tenant_id,
                             channel_id=sub_channel_id,
-                            channel_name=TEAMS_CHANNEL_DISPLAY_NAMES.get(role, role),
+                            channel_name=channel_display_name,
                         )
                         if urls.get("channel_web_url"):
                             dashboard_link = urls["channel_web_url"]
